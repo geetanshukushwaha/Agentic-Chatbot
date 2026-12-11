@@ -1,4 +1,4 @@
-"""SQLite models and persistence helpers for conversations and messages."""
+"""SQLite models and persistence helpers for chats and indexed documents."""
 
 import os
 from datetime import datetime, timezone
@@ -6,7 +6,16 @@ from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    create_engine,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 
@@ -49,6 +58,14 @@ class Conversation(Base):
         back_populates="conversation",
         cascade="all, delete-orphan",
     )
+    images: Mapped[list["ChatImage"]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
+    documents: Mapped[list["DocumentFile"]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
 
 
 class ChatMessage(Base):
@@ -68,11 +85,100 @@ class ChatMessage(Base):
     )
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
+    images: Mapped[list["ChatImage"]] = relationship(
+        back_populates="message",
+        cascade="all, delete-orphan",
+    )
+
+
+class ChatImage(Base):
+    __tablename__ = "chat_images"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id"),
+        index=True,
+    )
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_messages.id"),
+        index=True,
+    )
+    prompt: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(String(32))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="images")
+    message: Mapped[ChatMessage] = relationship(back_populates="images")
+
+
+class DocumentFile(Base):
+    __tablename__ = "document_files"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id"),
+        index=True,
+    )
+    filename: Mapped[str] = mapped_column(String(255))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    chunk_count: Mapped[int] = mapped_column(Integer)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+    )
+
+    conversation: Mapped[Conversation] = relationship(back_populates="documents")
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("document_files.id"),
+        index=True,
+    )
+    conversation_id: Mapped[str] = mapped_column(String(36), index=True)
+    content: Mapped[str] = mapped_column(Text)
+
+    document: Mapped[DocumentFile] = relationship(back_populates="chunks")
 
 
 def init_db() -> None:
     """Create the SQLite tables when the server starts for the first time."""
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts "
+                "USING fts5(content, content='document_chunks', "
+                "content_rowid='id', tokenize='unicode61')"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS document_chunks_ai "
+                "AFTER INSERT ON document_chunks BEGIN "
+                "INSERT INTO document_chunks_fts(rowid, content) "
+                "VALUES (new.id, new.content); END"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS document_chunks_ad "
+                "AFTER DELETE ON document_chunks BEGIN "
+                "INSERT INTO document_chunks_fts(document_chunks_fts, rowid, content) "
+                "VALUES ('delete', old.id, old.content); END"
+            )
+        )
 
 
 def get_or_create_empty_conversation(visitor_id: str) -> tuple[Conversation, bool]:
@@ -83,6 +189,7 @@ def get_or_create_empty_conversation(visitor_id: str) -> tuple[Conversation, boo
             .filter(
                 Conversation.visitor_id == visitor_id,
                 ~Conversation.messages.any(),
+                ~Conversation.documents.any(),
             )
             .order_by(Conversation.updated_at.desc())
             .first()
@@ -122,6 +229,15 @@ def delete_conversation(visitor_id: str, conversation_id: str) -> bool:
         if conversation is None:
             return False
 
+        db.query(ChatImage).filter(
+            ChatImage.conversation_id == conversation_id
+        ).delete(synchronize_session=False)
+        db.query(DocumentChunk).filter(
+            DocumentChunk.conversation_id == conversation_id
+        ).delete(synchronize_session=False)
+        db.query(DocumentFile).filter(
+            DocumentFile.conversation_id == conversation_id
+        ).delete(synchronize_session=False)
         db.delete(conversation)
         db.commit()
 
@@ -181,3 +297,170 @@ def add_message(
         db.commit()
 
     return message
+
+
+def add_assistant_message(
+    conversation_id: str,
+    content: str,
+    images: list[tuple[str, bytes, str]],
+) -> tuple[ChatMessage, list[ChatImage]]:
+    """Persist an assistant response and its images atomically in SQLite."""
+    with SessionLocal() as db:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            raise LookupError("Conversation not found")
+
+        conversation.updated_at = utc_now()
+        message = ChatMessage(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=content,
+        )
+        db.add(message)
+        db.flush()
+
+        stored_images = [
+            ChatImage(
+                conversation_id=conversation_id,
+                message_id=message.id,
+                prompt=prompt,
+                mime_type=mime_type,
+                data=data,
+            )
+            for prompt, data, mime_type in images
+        ]
+        db.add_all(stored_images)
+        db.commit()
+        db.refresh(message)
+
+    return message, stored_images
+
+
+def list_message_images(conversation_id: str) -> dict[int, list[dict[str, str]]]:
+    """Return generated images grouped by message for a conversation."""
+    with SessionLocal() as db:
+        rows = (
+            db.query(ChatImage.id, ChatImage.message_id, ChatImage.prompt)
+            .filter(ChatImage.conversation_id == conversation_id)
+            .order_by(ChatImage.message_id, ChatImage.id)
+            .all()
+        )
+        images_by_message: dict[int, list[dict[str, str]]] = {}
+        for image_id, message_id, prompt in rows:
+            images_by_message.setdefault(message_id, []).append(
+                {"id": image_id, "prompt": prompt}
+            )
+        return images_by_message
+
+
+def get_chat_image(conversation_id: str, image_id: str) -> ChatImage | None:
+    """Return an image only when it belongs to the requested conversation."""
+    with SessionLocal() as db:
+        return (
+            db.query(ChatImage)
+            .filter(
+                ChatImage.id == image_id,
+                ChatImage.conversation_id == conversation_id,
+            )
+            .first()
+        )
+
+
+def edit_user_message_and_truncate(
+    conversation_id: str,
+    message_id: int,
+    content: str,
+) -> ChatMessage | None:
+    """Replace a user message and remove all later messages atomically."""
+    with SessionLocal() as db:
+        message = (
+            db.query(ChatMessage)
+            .filter(
+                ChatMessage.id == message_id,
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.role == "user",
+            )
+            .first()
+        )
+        if message is None:
+            return None
+
+        first_user_message = (
+            db.query(ChatMessage)
+            .filter(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.role == "user",
+            )
+            .order_by(ChatMessage.id)
+            .first()
+        )
+        message.content = content
+        if first_user_message and first_user_message.id == message.id:
+            message.conversation.title = content.replace("\n", " ")[:60] or "New chat"
+
+        later_message_ids = db.query(ChatMessage.id).filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.id > message_id,
+        )
+        db.query(ChatImage).filter(
+            ChatImage.message_id.in_(later_message_ids)
+        ).delete(synchronize_session=False)
+        db.query(ChatMessage).filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.id > message_id,
+        ).delete(synchronize_session=False)
+        message.conversation.updated_at = utc_now()
+        db.commit()
+        db.refresh(message)
+
+    return message
+
+
+def truncate_assistant_message(
+    conversation_id: str,
+    message_id: int,
+) -> bool:
+    """Remove an assistant reply and later messages if it follows a user message."""
+    with SessionLocal() as db:
+        message = (
+            db.query(ChatMessage)
+            .filter(
+                ChatMessage.id == message_id,
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.role == "assistant",
+            )
+            .first()
+        )
+        if message is None:
+            return False
+
+        previous_message = (
+            db.query(ChatMessage)
+            .filter(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.id < message_id,
+            )
+            .order_by(ChatMessage.id.desc())
+            .first()
+        )
+        if previous_message is None or previous_message.role != "user":
+            return False
+
+        removed_message_ids = db.query(ChatMessage.id).filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.id >= message_id,
+        )
+        db.query(ChatImage).filter(
+            ChatImage.message_id.in_(removed_message_ids)
+        ).delete(synchronize_session=False)
+        db.query(ChatMessage).filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.id >= message_id,
+        ).delete(synchronize_session=False)
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            return False
+        conversation.updated_at = utc_now()
+        db.commit()
+
+    return True

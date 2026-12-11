@@ -14,11 +14,16 @@ const sendButton = document.querySelector("#send");
 const errorAlert = document.querySelector("#error");
 const composer = document.querySelector("#composer");
 const newChatButton = document.querySelector("#new-chat");
+const uploadDocumentsButton = document.querySelector("#upload-documents");
+const documentInput = document.querySelector("#document-input");
+const documentList = document.querySelector("#document-list");
+const documentStatus = document.querySelector("#document-status");
 
 let activeConversationId = localStorage.getItem("conversation_id");
 let sidebarOpen = false;
 let contextConversation = null;
 let statusText = null;
+let generationInProgress = false;
 
 
 function closeConversationContextMenu(restoreFocus = false) {
@@ -121,9 +126,98 @@ function renderMessageContent(bubble, text, role) {
 }
 
 
+function appendMessageImages(container, images) {
+  for (const image of images) {
+    if (typeof image.url !== "string" || !image.url.startsWith("/api/")) {
+      continue;
+    }
+
+    const element = document.createElement("img");
+    element.className = "message-generated-image";
+    element.src = image.url;
+    element.alt = image.prompt || "AI-generated image";
+    element.loading = "lazy";
+    container.append(element);
+  }
+}
+
+
 function updateExportButton() {
   exportChatButton.disabled =
     !activeConversationId || !messageThread.querySelector(".message-bubble");
+}
+
+
+const ACTION_ICONS = {
+  copy: [
+    ["rect", { x: "9", y: "9", width: "11", height: "13", rx: "2" }],
+    ["path", { d: "M5 15V5a2 2 0 0 1 2-2h9" }],
+  ],
+  edit: [
+    ["path", { d: "M12 20h9" }],
+    ["path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z" }],
+  ],
+  regenerate: [
+    ["path", { d: "M20 7v5h-5" }],
+    ["path", { d: "M20 12a8 8 0 1 1-2.34-5.66L20 9" }],
+  ],
+  check: [
+    ["path", { d: "m5 12 4 4L19 6" }],
+  ],
+  paperclip: [
+    ["path", { d: "m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48" }],
+  ],
+  remove: [
+    ["path", { d: "M3 6h18" }],
+    ["path", { d: "M8 6V4h8v2" }],
+    ["path", { d: "m19 6-1 14H6L5 6" }],
+    ["path", { d: "M10 11v5M14 11v5" }],
+  ],
+};
+
+
+function createActionIcon(name) {
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("stroke", "currentColor");
+  icon.setAttribute("stroke-width", "1.8");
+  icon.setAttribute("stroke-linecap", "round");
+  icon.setAttribute("stroke-linejoin", "round");
+  icon.setAttribute("aria-hidden", "true");
+
+  for (const [tag, attributes] of ACTION_ICONS[name]) {
+    const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [attribute, value] of Object.entries(attributes)) {
+      shape.setAttribute(attribute, value);
+    }
+    icon.append(shape);
+  }
+  return icon;
+}
+
+
+function setGenerationInProgress(inProgress) {
+  generationInProgress = inProgress;
+  sendButton.disabled = inProgress;
+  messageInput.disabled = inProgress;
+  uploadDocumentsButton.disabled = inProgress;
+  documentInput.disabled = inProgress;
+  newChatButton.disabled = inProgress;
+  deleteConversationAction.disabled = inProgress;
+
+  for (const button of conversationsList.querySelectorAll("button")) {
+    button.disabled = inProgress;
+  }
+  for (const button of messageThread.querySelectorAll(".message-action")) {
+    button.disabled =
+      inProgress ||
+      (!button.closest(".message-bubble")?.dataset.messageId &&
+        button.dataset.action !== "copy");
+  }
+  for (const button of documentList.querySelectorAll(".document-remove")) {
+    button.disabled = inProgress;
+  }
 }
 
 
@@ -156,7 +250,27 @@ function exportActiveChat() {
 }
 
 
-function addMessageBubble(role, text = "", showStatus = false) {
+function createMessageAction(label, action, disabled = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-action";
+  button.dataset.action = action;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.append(createActionIcon(action));
+  button.disabled = disabled || generationInProgress;
+  return button;
+}
+
+
+function addMessageBubble(
+  role,
+  text = "",
+  showStatus = false,
+  messageId = null,
+  conversationId = activeConversationId,
+  images = [],
+) {
   document.querySelector("#welcome")?.remove();
 
   const row = document.createElement("div");
@@ -172,6 +286,12 @@ function addMessageBubble(role, text = "", showStatus = false) {
   ].join(" ");
   bubble.dataset.role = role;
   bubble.dataset.rawText = text;
+  if (messageId !== null) {
+    bubble.dataset.messageId = String(messageId);
+  }
+  if (conversationId) {
+    bubble.dataset.conversationId = conversationId;
+  }
 
   const roleLabel = document.createElement("div");
   roleLabel.className = "message-role";
@@ -189,7 +309,22 @@ function addMessageBubble(role, text = "", showStatus = false) {
   const content = document.createElement("div");
   content.className = "message-content";
   renderMessageContent(content, text, role);
-  bubble.append(roleLabel, content);
+  appendMessageImages(content, images);
+
+  const actions = document.createElement("div");
+  actions.className = "message-actions";
+  actions.append(createMessageAction("Copy message", "copy"));
+  if (role === "user") {
+    actions.append(
+      createMessageAction("Edit and resend message", "edit", !messageId),
+    );
+  } else {
+    actions.append(
+      createMessageAction("Regenerate response", "regenerate", !messageId),
+    );
+  }
+
+  bubble.append(roleLabel, content, actions);
 
   row.append(bubble);
   messageThread.append(row);
@@ -228,6 +363,7 @@ async function loadConversations() {
       "list-group-item-action",
       conversation.id === activeConversationId ? "active" : "",
     ].join(" ");
+    selectButton.disabled = generationInProgress;
     selectButton.setAttribute("aria-haspopup", "menu");
     selectButton.setAttribute("aria-controls", "conversation-context-menu");
     selectButton.setAttribute("aria-keyshortcuts", "Shift+F10");
@@ -297,6 +433,8 @@ async function deleteConversation(conversationId, title) {
 
     activeConversationId = null;
     localStorage.removeItem("conversation_id");
+    documentList.replaceChildren();
+    documentStatus.textContent = "";
     updateExportButton();
 
     if (conversations.length > 0) {
@@ -316,6 +454,8 @@ async function createConversation() {
 
   activeConversationId = conversation.id;
   statusText = null;
+  documentStatus.textContent = "";
+  documentList.replaceChildren();
   localStorage.setItem("conversation_id", activeConversationId);
   messageThread.replaceChildren();
   updateExportButton();
@@ -325,8 +465,12 @@ async function createConversation() {
 
 
 async function loadConversation(conversationId) {
-  const response = await fetchApi(`/api/conversations/${conversationId}`);
+  const [response, documentResponse] = await Promise.all([
+    fetchApi(`/api/conversations/${conversationId}`),
+    fetchApi(`/api/conversations/${conversationId}/documents`),
+  ]);
   const { messages } = await response.json();
+  const { documents } = await documentResponse.json();
 
   activeConversationId = conversationId;
   statusText = null;
@@ -335,14 +479,113 @@ async function loadConversation(conversationId) {
   updateExportButton();
 
   for (const message of messages) {
-    addMessageBubble(message.role, message.content);
+    addMessageBubble(
+      message.role,
+      message.content,
+      false,
+      message.id,
+      conversationId,
+      message.images || [],
+    );
   }
+  renderDocuments(documents);
 
   await loadConversations();
 
   if (mobileViewport.matches && sidebarOpen) {
     setSidebarOpen(false);
     sidebarToggleButton.focus();
+  }
+}
+
+
+function renderDocuments(documents) {
+  documentList.replaceChildren();
+  for (const documentRecord of documents) {
+    const item = document.createElement("div");
+    item.className = "document-chip";
+
+    const filename = document.createElement("span");
+    filename.className = "document-filename";
+    filename.textContent = documentRecord.filename;
+    filename.title = `${documentRecord.filename} (${documentRecord.chunk_count} indexed sections)`;
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "document-remove";
+    removeButton.setAttribute("aria-label", `Remove ${documentRecord.filename}`);
+    removeButton.title = `Remove ${documentRecord.filename}`;
+    removeButton.append(createActionIcon("remove"));
+    removeButton.disabled = generationInProgress;
+    removeButton.addEventListener("click", () => {
+      void removeDocument(documentRecord.id, documentRecord.filename);
+    });
+
+    item.append(filename, removeButton);
+    documentList.append(item);
+  }
+}
+
+
+async function refreshDocuments(conversationId) {
+  const response = await fetchApi(
+    `/api/conversations/${conversationId}/documents`,
+  );
+  const { documents } = await response.json();
+  renderDocuments(documents);
+}
+
+
+async function uploadSelectedDocuments() {
+  const files = [...documentInput.files];
+  documentInput.value = "";
+  if (files.length === 0) {
+    return;
+  }
+
+  clearError();
+  setGenerationInProgress(true);
+  documentStatus.textContent = `Indexing ${files.length} document${files.length === 1 ? "" : "s"}...`;
+  try {
+    if (!activeConversationId) {
+      await createConversation();
+    }
+
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append("files", file);
+    }
+    const response = await fetchApi(
+      `/api/conversations/${activeConversationId}/documents`,
+      { method: "POST", body: formData },
+    );
+    const { documents } = await response.json();
+    renderDocuments(documents);
+    documentStatus.textContent = `Added ${documents.length} document${documents.length === 1 ? "" : "s"} to this chat.`;
+    await loadConversations();
+  } catch (error) {
+    documentStatus.textContent = "";
+    showError(error.message);
+  } finally {
+    setGenerationInProgress(false);
+  }
+}
+
+
+async function removeDocument(documentId, filename) {
+  if (!activeConversationId || generationInProgress) {
+    return;
+  }
+
+  try {
+    await fetchApi(
+      `/api/conversations/${activeConversationId}/documents/${documentId}`,
+      { method: "DELETE" },
+    );
+    await refreshDocuments(activeConversationId);
+    documentStatus.textContent = `Removed ${filename}.`;
+  } catch (error) {
+    showError(error.message);
   }
 }
 
@@ -390,22 +633,41 @@ function handleSseEvent(eventBlock, assistantBubble) {
     setStatus(payload.message);
   }
 
+  if (eventName === "image") {
+    appendMessageImages(
+      assistantBubble.querySelector(".message-content"),
+      [payload],
+    );
+    scrollToBottom();
+  }
+
   if (eventName === "error") {
     showError(payload.message);
     setStatus("Ready");
   }
+
+  if (eventName === "done" && payload.message_id) {
+    assistantBubble.dataset.messageId = String(payload.message_id);
+  }
 }
 
 
-async function streamAssistantReply(userMessage, assistantBubble) {
+async function streamAssistantReply(
+  conversationId,
+  endpoint,
+  payload,
+  assistantBubble,
+  onResponse = () => assistantBubble,
+) {
   const response = await fetchApi(
-    `/api/conversations/${activeConversationId}/messages`,
+    `/api/conversations/${conversationId}${endpoint}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: userMessage }),
+      body: payload ? JSON.stringify(payload) : undefined,
     },
   );
+  const activeAssistantBubble = onResponse(response) || assistantBubble;
 
   if (!response.body) {
     throw new Error("Your browser does not support streaming responses.");
@@ -427,7 +689,7 @@ async function streamAssistantReply(userMessage, assistantBubble) {
     buffer = eventBlocks.pop() || "";
 
     for (const eventBlock of eventBlocks) {
-      handleSseEvent(eventBlock, assistantBubble);
+      handleSseEvent(eventBlock, activeAssistantBubble);
     }
   }
 
@@ -435,7 +697,208 @@ async function streamAssistantReply(userMessage, assistantBubble) {
   buffer = buffer.replace(/\r\n/g, "\n");
 
   if (buffer) {
-    handleSseEvent(buffer, assistantBubble);
+    handleSseEvent(buffer, activeAssistantBubble);
+  }
+
+  return activeAssistantBubble;
+}
+
+
+function removeMessagesFrom(bubble) {
+  const row = bubble.closest(".message-row");
+  let messageRow = row;
+  while (messageRow) {
+    const nextRow = messageRow.nextElementSibling;
+    messageRow.remove();
+    messageRow = nextRow;
+  }
+  statusText = null;
+  updateExportButton();
+}
+
+
+function updateUserBubble(bubble, text) {
+  const row = bubble.closest(".message-row");
+  row?.classList.remove("message-editing");
+  row?.classList.add("user-row", "justify-content-end");
+  bubble.dataset.rawText = text;
+  const content = bubble.querySelector(".message-content");
+  content.hidden = false;
+  renderMessageContent(content, text, "user");
+  bubble.querySelector(".message-editor")?.remove();
+  bubble.querySelector(".message-actions").hidden = false;
+}
+
+
+function startEditingMessage(bubble) {
+  const content = bubble.querySelector(".message-content");
+  const actions = bubble.querySelector(".message-actions");
+  if (!content || !actions || bubble.querySelector(".message-editor")) {
+    return;
+  }
+
+  content.hidden = true;
+  actions.hidden = true;
+  bubble.closest(".message-row")?.classList.add("message-editing");
+
+  const editor = document.createElement("div");
+  editor.className = "message-editor";
+
+  const textarea = document.createElement("textarea");
+  textarea.value = bubble.dataset.rawText || "";
+  textarea.maxLength = 8_000;
+  textarea.rows = 3;
+  textarea.setAttribute("aria-label", "Edit your message");
+
+  const controls = document.createElement("div");
+  controls.className = "message-edit-controls";
+  const saveButton = document.createElement("button");
+  saveButton.type = "button";
+  saveButton.className = "message-action message-edit-button message-edit-save";
+  saveButton.textContent = "Save & resend";
+  const cancelButton = document.createElement("button");
+  cancelButton.type = "button";
+  cancelButton.className = "message-action message-edit-button";
+  cancelButton.textContent = "Cancel";
+
+  saveButton.addEventListener("click", () => {
+    void editAndResendMessage(bubble, textarea.value);
+  });
+  cancelButton.addEventListener("click", () => {
+    editor.remove();
+    content.hidden = false;
+    actions.hidden = false;
+  });
+  textarea.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void editAndResendMessage(bubble, textarea.value);
+    }
+    if (event.key === "Escape") {
+      editor.remove();
+      content.hidden = false;
+      actions.hidden = false;
+    }
+  });
+
+  controls.append(saveButton, cancelButton);
+  editor.append(textarea, controls);
+  bubble.append(editor);
+  textarea.focus();
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+}
+
+
+async function editAndResendMessage(bubble, editedText) {
+  const message = editedText.trim();
+  if (!message) {
+    showError("Message cannot be blank.");
+    return;
+  }
+
+  const conversationId = bubble.dataset.conversationId;
+  const messageId = bubble.dataset.messageId;
+  if (!conversationId || !messageId || generationInProgress) {
+    return;
+  }
+
+  clearError();
+  setGenerationInProgress(true);
+
+  try {
+    await streamAssistantReply(
+      conversationId,
+      `/messages/${messageId}/edit`,
+      { message },
+      null,
+      (response) => {
+        const updatedMessageId = response.headers.get("X-User-Message-Id");
+        if (updatedMessageId) {
+          bubble.dataset.messageId = updatedMessageId;
+        }
+        updateUserBubble(bubble, message);
+        removeMessagesAfter(bubble);
+        return addMessageBubble("assistant", "", true, null, conversationId);
+      },
+    );
+    const assistantBubble = messageThread.lastElementChild?.querySelector(".message-bubble");
+    if (assistantBubble && !assistantBubble.dataset.rawText) {
+      assistantBubble.parentElement?.remove();
+    }
+    await loadConversations();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    setGenerationInProgress(false);
+    setStatus("Ready");
+  }
+}
+
+
+function removeMessagesAfter(bubble) {
+  let messageRow = bubble.closest(".message-row")?.nextElementSibling;
+  while (messageRow) {
+    const nextRow = messageRow.nextElementSibling;
+    messageRow.remove();
+    messageRow = nextRow;
+  }
+  updateExportButton();
+}
+
+
+async function regenerateAssistantMessage(bubble) {
+  const conversationId = bubble.dataset.conversationId;
+  const messageId = bubble.dataset.messageId;
+  if (!conversationId || !messageId || generationInProgress) {
+    return;
+  }
+
+  clearError();
+  setGenerationInProgress(true);
+
+  try {
+    await streamAssistantReply(
+      conversationId,
+      `/messages/${messageId}/regenerate`,
+      null,
+      null,
+      () => {
+        removeMessagesFrom(bubble);
+        return addMessageBubble("assistant", "", true, null, conversationId);
+      },
+    );
+    const assistantBubble = messageThread.lastElementChild?.querySelector(".message-bubble");
+    if (assistantBubble && !assistantBubble.dataset.rawText) {
+      assistantBubble.parentElement?.remove();
+    }
+    await loadConversations();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    setGenerationInProgress(false);
+    setStatus("Ready");
+  }
+}
+
+
+async function copyMessage(button, bubble) {
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard access is unavailable in this browser.");
+    }
+    await navigator.clipboard.writeText(bubble.dataset.rawText || "");
+    button.replaceChildren(createActionIcon("check"));
+    button.setAttribute("aria-label", "Copied");
+    button.title = "Copied";
+    setTimeout(() => {
+      if (button.isConnected) {
+        button.replaceChildren(createActionIcon("copy"));
+        button.setAttribute("aria-label", "Copy message");
+        button.title = "Copy message";
+      }
+    }, 1_200);
+  } catch (error) {
+    showError(error.message || "Could not copy this message.");
   }
 }
 
@@ -449,18 +912,31 @@ async function sendMessage(event) {
   }
 
   clearError();
+  setGenerationInProgress(true);
 
   try {
     if (!activeConversationId) {
       await createConversation();
     }
 
-    addMessageBubble("user", userMessage);
+    const conversationId = activeConversationId;
+    const userBubble = addMessageBubble("user", userMessage);
     messageInput.value = "";
-    sendButton.disabled = true;
 
     const assistantBubble = addMessageBubble("assistant", "", true);
-    await streamAssistantReply(userMessage, assistantBubble);
+    await streamAssistantReply(
+      conversationId,
+      "/messages",
+      { message: userMessage },
+      assistantBubble,
+      (response) => {
+        const messageId = response.headers.get("X-User-Message-Id");
+        if (messageId) {
+          userBubble.dataset.messageId = messageId;
+        }
+        return assistantBubble;
+      },
+    );
 
     if (!assistantBubble.dataset.rawText) {
       assistantBubble.parentElement?.remove();
@@ -470,7 +946,7 @@ async function sendMessage(event) {
   } catch (error) {
     showError(error.message);
   } finally {
-    sendButton.disabled = false;
+    setGenerationInProgress(false);
     setStatus("Ready");
     messageInput.focus();
   }
@@ -558,6 +1034,25 @@ deleteConversationAction.addEventListener("click", () => {
 });
 
 exportChatButton.addEventListener("click", exportActiveChat);
+uploadDocumentsButton.addEventListener("click", () => documentInput.click());
+documentInput.addEventListener("change", () => {
+  void uploadSelectedDocuments();
+});
+messageThread.addEventListener("click", (event) => {
+  const button = event.target.closest(".message-action");
+  const bubble = button?.closest(".message-bubble");
+  if (!button || !bubble || generationInProgress) {
+    return;
+  }
+
+  if (button.dataset.action === "copy") {
+    void copyMessage(button, bubble);
+  } else if (button.dataset.action === "edit") {
+    startEditingMessage(bubble);
+  } else if (button.dataset.action === "regenerate") {
+    void regenerateAssistantMessage(bubble);
+  }
+});
 
 window.addEventListener("resize", () => {
   closeConversationContextMenu();

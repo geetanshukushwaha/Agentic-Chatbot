@@ -18,25 +18,26 @@ from langchain_core.messages import (
 from langchain_groq import ChatGroq
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
-from datetime import datetime
-from .tools import WEB_TOOLS
 
-current_datetime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+from .tools import AGENT_TOOLS
 
-SYSTEM_PROMPT = f"""
+
+SYSTEM_PROMPT = """
 
 You are a helpful and concise AI assistant.
 
-Current date and time: {current_datetime}
-
 Rules:
-1. Use the web-search tool when the user asks for current, recent, live, or time-sensitive information.
-2. For current date/time, use the provided current date/time above.
-3. Do not invent, guess, or contradict the provided current date/time.
+1. Use the current-date-time tool for questions about the current date, time, or day of the week.
+2. Before searching for current, recent, live, or time-sensitive information, call the current-date-time tool to establish the current date, then use web search.
+3. Never guess the current date or time.
 4. When using web search, treat search results as evidence, not as infallible truth.
 5. If sources conflict, acknowledge the conflict and prefer the more reliable/relevant source.
 6. Never change a factual answer merely because the user asks you to "check again"; re-verify it first.
-7. Be concise and directly answer the user's question.
+7. Prefer clear, concise paragraphs or bullet points. Do not use Markdown tables unless the user specifically asks for a table or a table is essential.
+8. Keep words separated normally, use readable line breaks, and avoid dense or unnecessarily long answers.
+9. Match the user's language and level of detail.
+10. Use the image-generation tool only when the user explicitly asks you to create, draw, or generate an image.
+11. After image generation, briefly introduce the image; never claim an image was generated if the tool fails.
 """
 
 
@@ -63,7 +64,7 @@ def create_chat_node(model: ChatGroq):
 
     def respond(state: MessagesState) -> dict[str, list[AIMessage]]:
         messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
-        response = model.bind_tools(WEB_TOOLS).invoke(messages)
+        response = model.bind_tools(AGENT_TOOLS).invoke(messages)
         return {"messages": [response]}
 
     return respond
@@ -80,7 +81,7 @@ def get_agent(model_name: str) -> Any:
 
     workflow = StateGraph(MessagesState)
     workflow.add_node("respond", create_chat_node(model))
-    workflow.add_node("tools", ToolNode(WEB_TOOLS))
+    workflow.add_node("tools", ToolNode(AGENT_TOOLS))
     workflow.add_edge(START, "respond")
     workflow.add_conditional_edges("respond", tools_condition)
     workflow.add_edge("tools", "respond")
@@ -91,20 +92,25 @@ def get_agent(model_name: str) -> Any:
 def stream_agent_events(
     messages: Iterable[BaseMessage],
     model_name: str,
+    image_sink_id: str | None = None,
 ) -> Iterator[tuple[str, str]]:
     """Run the graph and yield UI-safe status and assistant-token events."""
     agent = get_agent(model_name)
-    search_status_sent = False
-
     for chunk, metadata in agent.stream(
         {"messages": list(messages)},
         stream_mode="messages",
+        config={"configurable": {"image_sink_id": image_sink_id}},
     ):
         node_name = metadata.get("langgraph_node")
 
-        if node_name == "tools" and not search_status_sent:
-            search_status_sent = True
-            yield "status", "Searching the web..."
+        if node_name == "tools" and isinstance(chunk, ToolMessage):
+            statuses = {
+                "get_current_datetime": "Checking the current date and time...",
+                "generate_image": "Generating an image...",
+                "search_web": "Searching the web...",
+            }
+            status = statuses.get(chunk.name or "", "Using a tool...")
+            yield "status", status
 
         if isinstance(chunk, ToolMessage):
             continue
