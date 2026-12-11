@@ -2,13 +2,13 @@
 
 [Live Project](https://agentic-chatbot-f22s.onrender.com/)
 
-A lightweight AI chatbot built with FastAPI, LangGraph, Google Gemini, and Tavily. The app supports streamed responses, web search when needed, and persistent chat history stored in SQLite.
+A lightweight AI chatbot built with FastAPI, LangGraph, Groq, and Tavily. The app supports streamed responses, web search when needed, and persistent chat history stored in SQLite.
 
 ## Features
 
 - FastAPI backend with a simple browser-based chat UI
 - LangGraph orchestration for model/tool loops
-- Google Gemini integration for chat generation
+- Groq-hosted openai/gpt-oss-20b integration for fast chat generation
 - Tavily-powered web search for live information
 - Server-sent events (SSE) for streaming tokens to the frontend
 - SQLite-backed conversations and message history
@@ -21,7 +21,7 @@ A lightweight AI chatbot built with FastAPI, LangGraph, Google Gemini, and Tavil
 - FastAPI
 - Jinja2 + HTML/CSS/JavaScript
 - LangChain + LangGraph
-- Google Gemini
+- Groq
 - Tavily Search
 - SQLAlchemy + SQLite
 - Uvicorn
@@ -29,7 +29,7 @@ A lightweight AI chatbot built with FastAPI, LangGraph, Google Gemini, and Tavil
 ## Project Structure
 
 - `src/agentic_chatbot/app.py` — FastAPI app, API routes, SSE response streaming, session handling
-- `src/agentic_chatbot/agent.py` — LangGraph workflow and streaming logic for Gemini responses
+- `src/agentic_chatbot/agent.py` — LangGraph workflow and streaming logic for Groq responses
 - `src/agentic_chatbot/tools.py` — external web search tool definition
 - `src/agentic_chatbot/database.py` — SQLite conversation persistence and message storage
 - `src/agentic_chatbot/templates/` — frontend HTML templates
@@ -42,7 +42,7 @@ The current flow is intentionally simple and effective:
 
 1. User sends a message from the web UI.
 2. The FastAPI app stores the user message in SQLite.
-3. The LangGraph agent calls Gemini with recent conversation history.
+3. The LangGraph agent calls the configured Groq model with recent conversation history.
 4. If the model decides a live fact is needed, it invokes the Tavily search tool.
 5. The tool result is fed back into the agent for a final answer.
 6. The assistant response is streamed back to the browser with SSE.
@@ -89,8 +89,8 @@ uv sync
 Create a `.env` file in the project root with the required keys:
 
 ```env
-GEMINI_API_KEY=your_GEMINI_API_KEY
-GEMINI_MODEL=gemini-3.1-flash-lite
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-20b
 TAVILY_API_KEY=your_tavily_key
 
 # Optional, for LangSmith tracing
@@ -102,7 +102,7 @@ LANGSMITH_PROJECT=agentic-chatbot
 AGENTIC_CHATBOT_DATA_DIR=./data
 ```
 
-> `GEMINI_API_KEY` is required for Google Gemini access and`TAVILY_API_KEY`for live web search.
+> `GROQ_API_KEY` is required for Groq access and `TAVILY_API_KEY` for live web search.
 
 ### 5. Run the app
 
