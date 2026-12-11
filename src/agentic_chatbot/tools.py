@@ -39,7 +39,12 @@ def search_web(query: str) -> str:
 
 @tool
 def generate_image(prompt: str, config: RunnableConfig) -> str:
-    """Generate an image when the user explicitly asks to create, draw, or generate one."""
+    """Generate an image when the user explicitly asks to create, draw, or generate one.
+
+    Expand vague requests into a clear subject and composition. Default to detailed,
+    photorealistic imagery; preserve a different visual style when the user explicitly
+    requests one.
+    """
     clean_prompt = prompt.strip()
     if not clean_prompt:
         raise ValueError("An image prompt cannot be blank.")

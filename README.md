@@ -10,6 +10,7 @@ A lightweight AI chatbot built with FastAPI, LangGraph, Groq, and Tavily. The ap
 - LangGraph orchestration for model/tool loops
 - Groq-hosted openai/gpt-oss-120b integration for higher-quality chat generation
 - Cloudflare Workers AI image generation with inline, SQLite-backed chat history
+- Image prompts default to detailed photorealism while preserving explicitly requested styles
 - Dynamic current date and time in India Standard Time (Asia/Kolkata)
 - Tavily-powered web search for live information
 - Conversation-scoped RAG for PDF, Word, Excel, and UTF-8 text uploads

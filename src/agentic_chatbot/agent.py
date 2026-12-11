@@ -38,6 +38,7 @@ Rules:
 9. Match the user's language and level of detail.
 10. Use the image-generation tool only when the user explicitly asks you to create, draw, or generate an image.
 11. After image generation, briefly introduce the image; never claim an image was generated if the tool fails.
+12. For image-generation requests, make vague prompts specific with useful subject, setting, composition, and lighting details. Default to detailed photorealism; follow an explicitly requested style such as cartoon, anime, or illustration instead.
 """
 
 
