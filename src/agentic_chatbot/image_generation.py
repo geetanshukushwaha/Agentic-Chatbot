@@ -18,6 +18,15 @@ MODEL_ID = "@cf/black-forest-labs/flux-1-schnell"
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 90
 
+REALISM_PROMPT_GUIDANCE = (
+    "Create a highly detailed, photorealistic image of the following subject. "
+    "Use realistic proportions, natural materials and textures, physically "
+    "plausible lighting, lifelike depth, a deliberate composition, and fine "
+    "environmental detail. Avoid cartoon, anime, illustration, or toy-like "
+    "rendering unless that style is explicitly requested. "
+    "Subject and requested details: "
+)
+
 PROJECT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 load_dotenv(dotenv_path=PROJECT_ENV_FILE)
 
@@ -83,7 +92,9 @@ def generate_cloudflare_image(prompt: str) -> GeneratedImage:
             "https://api.cloudflare.com/client/v4/accounts/"
             f"{account_id}/ai/run/{MODEL_ID}"
         ),
-        data=json.dumps({"prompt": prompt}).encode("utf-8"),
+        data=json.dumps(
+            {"prompt": f"{REALISM_PROMPT_GUIDANCE}{prompt}"}
+        ).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_token}",
             "Content-Type": "application/json",
