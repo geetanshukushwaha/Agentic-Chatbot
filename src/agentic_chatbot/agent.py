@@ -15,7 +15,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_groq import ChatGroq
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from datetime import datetime
@@ -58,8 +58,8 @@ def extract_text(content: object) -> str:
     return "".join(parts)
 
 
-def create_chat_node(model: ChatGoogleGenerativeAI):
-    """Create the LangGraph node that asks Gemini for the next response."""
+def create_chat_node(model: ChatGroq):
+    """Create the LangGraph node that asks Groq for the next response."""
 
     def respond(state: MessagesState) -> dict[str, list[AIMessage]]:
         messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
@@ -72,7 +72,7 @@ def create_chat_node(model: ChatGoogleGenerativeAI):
 @lru_cache(maxsize=2)
 def get_agent(model_name: str) -> Any:
     """Build and cache one lightweight graph for each selected model."""
-    model = ChatGoogleGenerativeAI(
+    model = ChatGroq(
         model=model_name,
         temperature=0.3,
         streaming=True,

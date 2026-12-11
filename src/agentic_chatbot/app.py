@@ -32,7 +32,7 @@ from .database import (
 
 load_dotenv()
 
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+MODEL_NAME = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 VISITOR_COOKIE = "agentic_visitor"
 VISITOR_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
 MODEL_HISTORY_LIMIT = 16
@@ -102,7 +102,7 @@ def serialize_message(message: ChatMessage) -> dict[str, str]:
 
 
 def to_model_messages(messages: list[ChatMessage]) -> list[BaseMessage]:
-    """Convert database records to the LangChain message objects Gemini expects."""
+    """Convert database records to the LangChain message objects Groq expects."""
     return [
         HumanMessage(content=message.content)
         if message.role == "user"
